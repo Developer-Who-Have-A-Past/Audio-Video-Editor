@@ -1,269 +1,491 @@
 'use client';
 
-import React, { useState, useRef, useEffect } from 'react';
+import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
+import {
+  History,
+  addClip,
+  addText,
+  duplicateClip,
+  emptyProject,
+  fadeFactor,
+  locate,
+  moveClip,
+  removeClip,
+  removeText,
+  splitAt,
+  totalDuration,
+  updateClip,
+  updateText,
+  type Clip,
+  type Project,
+  type TextOverlay,
+} from '@editor/core';
+import { RESOLUTIONS, drawFrame, encodeWav, mixdown, startRecording } from '@editor/engine';
+import { audioGraph, computePeaks, loadMedia, type Imported } from './media.ts';
+import { Icon } from './Icon.tsx';
+import { MenuBar, type MenuDef } from './MenuBar.tsx';
+import { Timeline } from './Timeline.tsx';
+import { ClipInspector, ClipMonitor, EffectsBrowser, ExportPanel, Meter, ProjectBin, TextInspector, type ExportOpts } from './Panels.tsx';
+import { WORKSPACES, clamp, timecode, uid, type LeftTab, type RightTab, type Selection, type Workspace } from './types.ts';
 
-interface ClipItem {
-  id: string;
-  name: string;
-  track: 'v2' | 'v1' | 'a1';
-  duration: number;
-  text?: string;
+const FPS = 30;
+const PW = 1280;
+const PH = 720;
+
+function download(blob: Blob, name: string) {
+  const a = document.createElement('a');
+  a.href = URL.createObjectURL(blob);
+  a.download = name;
+  document.body.appendChild(a);
+  a.click();
+  a.remove();
+  setTimeout(() => URL.revokeObjectURL(a.href), 10000);
 }
 
-const NAV_TABS = ['Media', 'Audio', 'Titles', 'Transitions', 'Effects', 'Elements', 'Split Screen'];
-const SIDEBAR_ITEMS = [
-  { label: 'Favorite', count: '(0)' },
-  { label: 'Included', count: '(287)' },
-  { label: 'Filters', count: '(160)' },
-  { label: 'Overlays', count: '(90)', active: true },
-  { label: 'Light Leaks', count: '(8)' },
-  { label: 'Bokeh Blurs', count: '(10)' },
-  { label: 'Old Film', count: '(9)' },
-  { label: 'LUT', count: '(28)' },
-];
-
-const CARDS = [
-  { name: 'Silent Film', bg: 'linear-gradient(135deg, #3b5249, #1f2d27)', dur: 4 },
-  { name: 'Bokeh Blur 1', bg: 'linear-gradient(135deg, #4b6cb7, #182848)', dur: 5 },
-  { name: 'Light Leak 4', bg: 'linear-gradient(135deg, #c97b63, #3a231c)', dur: 4 },
-  { name: 'Light Leak 1', bg: 'linear-gradient(135deg, #2c5364, #0f2027)', dur: 6 },
-  { name: "90's Viewfinder", bg: 'linear-gradient(135deg, #434343, #1c1c1c)', dur: 5 },
-  { name: 'Static 2', bg: 'linear-gradient(135deg, #355c7d, #2a363b)', dur: 4 },
-  { name: 'Silent Film 2', bg: 'linear-gradient(135deg, #616161, #2b2b2b)', dur: 5 },
-  { name: 'Film 4', bg: 'linear-gradient(135deg, #5c4d3c, #262019)', dur: 4 },
-  { name: 'Disco', bg: 'linear-gradient(135deg, #8e44ad, #2c3e50)', dur: 5 },
-];
-
 export function Editor() {
-  const [activeTab, setActiveTab] = useState(4);
-  const [search, setSearch] = useState('');
-  const [clips, setClips] = useState<ClipItem[]>([
-    { id: 'v2-1', name: 'Title 14', track: 'v2', duration: 5 },
-    { id: 'v2-2', name: 'Split Screen 26', track: 'v2', duration: 6 },
-    { id: 'v2-3', name: 'Plating Food', track: 'v2', duration: 5 },
-    { id: 'v1-1', name: 'Islands', track: 'v1', duration: 6 },
-    { id: 'v1-2', name: 'Beach', track: 'v1', duration: 5 },
-    { id: 'a1-1', name: 'Around The Corner', track: 'a1', duration: 16 },
-  ]);
-  const [history, setHistory] = useState<ClipItem[][]>([]);
-  const [future, setFuture] = useState<ClipItem[][]>([]);
-  const [selectedId, setSelectedId] = useState<string | null>('v2-1');
-  const [currentTime, setCurrentTime] = useState(4.1);
-  const [isPlaying, setIsPlaying] = useState(false);
-  const canvasRef = useRef<HTMLCanvasElement | null>(null);
+  const history = useRef(new History<Project>(emptyProject()));
+  const [project, setProject] = useState<Project>(history.current.present);
+  const projectRef = useRef(project);
+  projectRef.current = project;
 
-  const totalDuration = 20;
+  const mediaRef = useRef(new Map<string, Imported>());
+  const [mediaList, setMediaList] = useState<Imported[]>([]);
+  const [peaksRev, setPeaksRev] = useState(0);
+  const [srcId, setSrcId] = useState<string | null>(null);
 
-  const commit = (next: ClipItem[]) => {
-    setHistory((h) => [...h, clips]);
-    setFuture([]);
-    setClips(next);
+  const [time, setTimeState] = useState(0);
+  const timeRef = useRef(0);
+  const [playing, setPlaying] = useState(false);
+  const playingRef = useRef(false);
+  const rafRef = useRef(0);
+
+  const [selection, setSelection] = useState<Selection>(null);
+  const [ws, setWs] = useState<Workspace>('Editing');
+  const [leftTab, setLeftTab] = useState<LeftTab>('Project');
+  const [rightTab, setRightTab] = useState<RightTab>('Clip');
+  const [pps, setPps] = useState(40);
+  const [notice, setNotice] = useState('');
+  const [progress, setProgress] = useState<number | null>(null);
+  const cancelExport = useRef(false);
+
+  const canvasRef = useRef<HTMLCanvasElement>(null);
+  const fileRef = useRef<HTMLInputElement>(null);
+  const tlScrollRef = useRef<HTMLDivElement>(null);
+
+  const total = useMemo(() => totalDuration(project), [project]);
+  const getMedia = useCallback((id: string) => mediaRef.current.get(id), []);
+
+  const selClip: Clip | null = selection?.type === 'clip' ? project.clips.find((c) => c.id === selection.id) ?? null : null;
+  const selText: TextOverlay | null = selection?.type === 'text' ? project.texts.find((t) => t.id === selection.id) ?? null : null;
+  const srcMedia = srcId ? mediaRef.current.get(srcId) ?? null : null;
+
+  // ---------------------------------------------------------------- project edits
+  const commit = useCallback((p: Project) => {
+    history.current.push(p);
+    setProject(history.current.present);
+  }, []);
+  const onTimelineChange = useCallback(
+    (p: Project, done: boolean) => (done ? commit(p) : setProject(p)),
+    [commit],
+  );
+  const undo = () => setProject(history.current.undo());
+  const redo = () => setProject(history.current.redo());
+
+  const say = (m: string) => {
+    setNotice(m);
+    window.setTimeout(() => setNotice((cur) => (cur === m ? '' : cur)), 4000);
+  };
+
+  const setTime = useCallback((t: number) => {
+    timeRef.current = t;
+    setTimeState(t);
+  }, []);
+
+  // ---------------------------------------------------------------- media sync + drawing
+  const draw = useCallback(
+    (t: number) => {
+      const c = canvasRef.current;
+      const g = c?.getContext('2d');
+      if (c && g) drawFrame(g, c.width, c.height, t, projectRef.current, getMedia);
+    },
+    [getMedia],
+  );
+
+  const syncMedia = useCallback(
+    (t: number, isPlaying: boolean) => {
+      const L = locate(projectRef.current, t);
+      const active = L ? mediaRef.current.get(L.clip.mediaId) : undefined;
+      for (const m of mediaRef.current.values()) if (m !== active && !m.element.paused) m.element.pause();
+      if (!L || !active) return undefined;
+      const el = active.element;
+      const want = L.clip.in + L.local;
+      if (isPlaying) {
+        if (el.paused || Math.abs(el.currentTime - want) > 0.3) el.currentTime = want;
+        if (el.paused) void el.play().catch(() => undefined);
+      } else {
+        if (!el.paused) el.pause();
+        if (Math.abs(el.currentTime - want) > 0.01) el.currentTime = want;
+      }
+      active.gain.gain.value = L.clip.volume * fadeFactor(L.clip, L.local, L.length);
+      return el;
+    },
+    [],
+  );
+
+  // when paused, keep the program monitor in step with the playhead and project
+  useEffect(() => {
+    if (playingRef.current) return;
+    const el = syncMedia(time, false);
+    draw(time);
+    if (!el) return;
+    const redraw = () => draw(timeRef.current);
+    el.addEventListener('seeked', redraw, { once: true });
+    el.addEventListener('loadeddata', redraw, { once: true });
+    return () => {
+      el.removeEventListener('seeked', redraw);
+      el.removeEventListener('loadeddata', redraw);
+    };
+  }, [time, project, mediaList, peaksRev, syncMedia, draw]);
+
+  // ---------------------------------------------------------------- transport
+  const stop = useCallback(() => {
+    cancelAnimationFrame(rafRef.current);
+    playingRef.current = false;
+    setPlaying(false);
+    for (const m of mediaRef.current.values()) m.element.pause();
+  }, []);
+
+  const play = useCallback(() => {
+    const dur = totalDuration(projectRef.current);
+    if (!dur || playingRef.current) return;
+    void audioGraph().ctx.resume();
+    const t0 = timeRef.current >= dur - 0.05 ? 0 : timeRef.current;
+    const wall0 = performance.now();
+    playingRef.current = true;
+    setPlaying(true);
+    const loop = () => {
+      if (!playingRef.current) return;
+      const now = t0 + (performance.now() - wall0) / 1000;
+      const end = totalDuration(projectRef.current);
+      if (now >= end) {
+        setTime(end);
+        draw(end);
+        stop();
+        return;
+      }
+      setTime(now);
+      syncMedia(now, true);
+      draw(now);
+      rafRef.current = requestAnimationFrame(loop);
+    };
+    loop();
+  }, [draw, setTime, stop, syncMedia]);
+
+  const togglePlay = useCallback(() => (playingRef.current ? stop() : play()), [play, stop]);
+  const seek = useCallback(
+    (t: number) => {
+      if (playingRef.current) stop();
+      setTime(clamp(t, 0, Math.max(0, totalDuration(projectRef.current))));
+    },
+    [setTime, stop],
+  );
+
+  useEffect(() => () => cancelAnimationFrame(rafRef.current), []);
+
+  // ---------------------------------------------------------------- importing
+  const importFiles = async (files: FileList | File[]) => {
+    for (const file of Array.from(files)) {
+      if (!/^(video|audio)\//.test(file.type) && !/\.(mp4|webm|mov|mkv|mp3|wav|ogg|m4a|aac|flac)$/i.test(file.name)) {
+        say(`${file.name} is not a video or audio file`);
+        continue;
+      }
+      try {
+        const m = await loadMedia(file);
+        mediaRef.current.set(m.id, m);
+        setMediaList([...mediaRef.current.values()]);
+        setSrcId(m.id);
+        commit(addClip(projectRef.current, m, uid()));
+        void computePeaks(m).then(() => setPeaksRev((r) => r + 1));
+      } catch (e) {
+        say(`${file.name}: ${(e as Error).message}`);
+      }
+    }
+  };
+
+  const addToTimeline = (id: string) => {
+    const m = mediaRef.current.get(id);
+    if (m) commit(addClip(projectRef.current, m, uid()));
+  };
+
+  // ---------------------------------------------------------------- editing commands
+  const patchClip = (patch: Partial<Clip>) => selClip && commit(updateClip(project, selClip.id, patch));
+  const patchText = (patch: Partial<Omit<TextOverlay, 'id'>>) => selText && commit(updateText(project, selText.id, patch));
+
+  const split = () => {
+    const r = splitAt(project, time, uid());
+    if (!r) return say('Move the playhead inside a clip to split it');
+    commit(r.project);
+    setSelection({ type: 'clip', id: r.newClipId });
+  };
+  const remove = () => {
+    if (!selection) return;
+    commit(selection.type === 'clip' ? removeClip(project, selection.id) : removeText(project, selection.id));
+    setSelection(null);
+  };
+  const duplicate = () => selClip && commit(duplicateClip(project, selClip.id, uid()));
+  const move = (d: -1 | 1) => selClip && commit(moveClip(project, selClip.id, d));
+  const newText = () => {
+    const id = uid();
+    commit(addText(project, time, id));
+    setSelection({ type: 'text', id });
   };
 
   useEffect(() => {
-    if (!isPlaying) return;
-    const id = setInterval(() => {
-      setCurrentTime((t) => (t + 0.1 >= totalDuration ? (setIsPlaying(false), 0) : Number((t + 0.1).toFixed(1))));
-    }, 100);
-    return () => clearInterval(id);
-  }, [isPlaying]);
+    if (selection?.type === 'clip') setRightTab((t) => (t === 'Export' ? t : 'Clip'));
+    if (selection?.type === 'text') setRightTab((t) => (t === 'Export' ? t : 'Text'));
+  }, [selection]);
 
-  const fmt = (sec: number) => {
-    const m = Math.floor(sec / 60).toString().padStart(2, '0');
-    const s = Math.floor(sec % 60).toString().padStart(2, '0');
-    const f = Math.floor((sec % 1) * 30).toString().padStart(2, '0');
-    return `00:${m}:${s}:${f}`;
+  // ---------------------------------------------------------------- exporting
+  const exportWav = async () => {
+    try {
+      say('Mixing audio...');
+      const buf = await mixdown(project, (id) => mediaRef.current.get(id)?.file, audioGraph().ctx);
+      download(encodeWav(buf), 'mix.wav');
+      say('Saved mix.wav');
+    } catch (e) {
+      say(`Audio export failed: ${(e as Error).message}`);
+    }
   };
 
+  const exportVideo = async (o: ExportOpts) => {
+    stop();
+    const g = audioGraph();
+    await g.ctx.resume();
+    const [w, h] = RESOLUTIONS[o.res];
+    const dur = totalDuration(projectRef.current);
+    const rec = startRecording({ width: w, height: h, audio: g.recDest.stream, format: o.format, videoKbps: o.kbps });
+    const rg = rec.canvas.getContext('2d');
+    if (!rg) return say('Could not start the export canvas');
+    cancelExport.current = false;
+    setProgress(0);
+    g.monitor.gain.value = 0; // silent on speakers, still recorded
+    playingRef.current = true;
+    const wall0 = performance.now();
+    await new Promise<void>((resolve) => {
+      const loop = () => {
+        const t = (performance.now() - wall0) / 1000;
+        if (cancelExport.current || t >= dur) return resolve();
+        syncMedia(t, true);
+        drawFrame(rg, w, h, t, projectRef.current, getMedia);
+        setProgress(t / dur);
+        requestAnimationFrame(loop);
+      };
+      loop();
+    });
+    playingRef.current = false;
+    for (const m of mediaRef.current.values()) m.element.pause();
+    await new Promise((r) => setTimeout(r, 250));
+    const blob = await rec.stop();
+    g.monitor.gain.value = 1;
+    setProgress(null);
+    if (cancelExport.current) return say('Export cancelled');
+    download(blob, `video.${o.format.extension}`);
+    say(`Saved video.${o.format.extension}`);
+    draw(timeRef.current);
+  };
+
+  // ---------------------------------------------------------------- keyboard
   useEffect(() => {
-    const c = canvasRef.current;
-    const ctx = c?.getContext('2d');
-    if (!c || !ctx) return;
-    const active = clips.find((item) => item.id === selectedId) || clips[0];
-    const g = ctx.createLinearGradient(0, 0, c.width, c.height);
-    g.addColorStop(0, '#1e3c40');
-    g.addColorStop(0.55, '#2b585e');
-    g.addColorStop(1, '#142629');
-    ctx.fillStyle = g;
-    ctx.fillRect(0, 0, c.width, c.height);
-    ctx.fillStyle = '#e6edf3';
-    ctx.font = '600 20px Inter, sans-serif';
-    ctx.textAlign = 'center';
-    ctx.fillText(active ? active.text || active.name : 'Preview Monitor', c.width / 2, c.height / 2 - 6);
-    ctx.fillStyle = '#29d398';
-    ctx.font = '13px monospace';
-    ctx.fillText(fmt(currentTime), c.width / 2, c.height / 2 + 20);
-  }, [clips, selectedId, currentTime]);
+    const onKey = (e: KeyboardEvent) => {
+      const tag = (e.target as HTMLElement).tagName;
+      if (tag === 'INPUT' || tag === 'TEXTAREA' || tag === 'SELECT') return;
+      const mod = e.ctrlKey || e.metaKey;
+      if (e.key === ' ') (e.preventDefault(), togglePlay());
+      else if (mod && e.key.toLowerCase() === 'z') (e.preventDefault(), e.shiftKey ? redo() : undo());
+      else if (mod && e.key.toLowerCase() === 'y') (e.preventDefault(), redo());
+      else if (mod && e.key.toLowerCase() === 'i') (e.preventDefault(), fileRef.current?.click());
+      else if (e.key.toLowerCase() === 's' && !mod) split();
+      else if (e.key === 'Delete' || e.key === 'Backspace') remove();
+      else if (e.key === 'ArrowLeft') seek(timeRef.current - (e.shiftKey ? 1 : 1 / FPS));
+      else if (e.key === 'ArrowRight') seek(timeRef.current + (e.shiftKey ? 1 : 1 / FPS));
+      else if (e.key === 'Home') seek(0);
+      else if (e.key === 'End') seek(total);
+    };
+    window.addEventListener('keydown', onKey);
+    return () => window.removeEventListener('keydown', onKey);
+  });
 
-  const onImport = (e: React.ChangeEvent<HTMLInputElement>) => {
-    const file = e.target.files?.[0];
-    if (!file) return;
-    const isAudio = file.type.startsWith('audio/');
-    const item: ClipItem = { id: `c-${Date.now()}`, name: file.name, track: isAudio ? 'a1' : 'v1', duration: 5 };
-    commit([...clips, item]);
-    setSelectedId(item.id);
+  const onDrop = (e: React.DragEvent) => {
+    e.preventDefault();
+    if (e.dataTransfer.files.length) void importFiles(e.dataTransfer.files);
   };
 
-  const onAddCard = (name: string, dur: number) => {
-    const item: ClipItem = { id: `fx-${Date.now()}`, name, track: 'v2', duration: dur };
-    commit([...clips, item]);
-    setSelectedId(item.id);
+  const fit = () => {
+    const w = tlScrollRef.current?.clientWidth ?? 800;
+    setPps(clamp((w - 60) / Math.max(total, 5), 6, 240));
   };
 
-  const onAddText = () => {
-    const text = window.prompt('Enter overlay text:', 'Title 15');
-    if (!text) return;
-    const item: ClipItem = { id: `t-${Date.now()}`, name: text, track: 'v2', duration: 4, text };
-    commit([...clips, item]);
-    setSelectedId(item.id);
-  };
-
-  const onSplit = () => {
-    const target = clips.find((c) => c.id === selectedId);
-    if (!target || target.duration <= 1) return;
-    const half = Number((target.duration / 2).toFixed(1));
-    const idx = clips.findIndex((c) => c.id === selectedId);
-    const next = [...clips];
-    next.splice(idx, 1, { ...target, id: `${target.id}-1`, duration: half }, { ...target, id: `${target.id}-2`, duration: half });
-    commit(next);
-  };
-
-  const onDelete = () => {
-    if (!selectedId) return;
-    commit(clips.filter((c) => c.id !== selectedId));
-    setSelectedId(null);
-  };
-
-  const onExport = () => {
-    const buf = new ArrayBuffer(44 + 88200);
-    const v = new DataView(buf);
-    const w = (o: number, s: string) => [...s].forEach((ch, i) => v.setUint8(o + i, ch.charCodeAt(0)));
-    w(0, 'RIFF'); v.setUint32(4, 36 + 88200, true); w(8, 'WAVE'); w(12, 'fmt ');
-    v.setUint32(16, 16, true); v.setUint16(20, 1, true); v.setUint16(22, 1, true);
-    v.setUint32(24, 44100, true); v.setUint32(28, 88200, true); v.setUint16(32, 2, true); v.setUint16(34, 16, true);
-    w(36, 'data'); v.setUint32(40, 88200, true);
-    const a = document.createElement('a');
-    a.href = URL.createObjectURL(new Blob([buf], { type: 'audio/wav' }));
-    a.download = 'project-export.wav';
-    a.click();
-  };
+  const menus: MenuDef[] = [
+    {
+      label: 'File',
+      items: [
+        { label: 'Import media...', shortcut: 'Ctrl+I', onClick: () => fileRef.current?.click() },
+        { label: 'Export video...', onClick: () => (setRightTab('Export')) },
+        { label: 'Export audio (WAV)', disabled: !total, onClick: () => void exportWav() },
+      ],
+    },
+    {
+      label: 'Edit',
+      items: [
+        { label: 'Undo', shortcut: 'Ctrl+Z', disabled: !history.current.canUndo, onClick: undo },
+        { label: 'Redo', shortcut: 'Ctrl+Y', disabled: !history.current.canRedo, onClick: redo },
+        { label: 'Split at playhead', shortcut: 'S', onClick: split },
+        { label: 'Duplicate clip', disabled: !selClip, onClick: duplicate },
+        { label: 'Delete', shortcut: 'Del', disabled: !selection, onClick: remove },
+      ],
+    },
+    {
+      label: 'Clip',
+      items: [
+        { label: 'Move earlier', disabled: !selClip, onClick: () => move(-1) },
+        { label: 'Move later', disabled: !selClip, onClick: () => move(1) },
+        { label: 'Add title at playhead', onClick: newText },
+      ],
+    },
+    {
+      label: 'View',
+      items: [
+        ...WORKSPACES.map((w) => ({ label: `${w} workspace`, onClick: () => setWs(w) })),
+        { label: 'Fit timeline', onClick: fit },
+      ],
+    },
+    {
+      label: 'Help',
+      items: [
+        { label: 'Space play, S split, arrows step', onClick: () => say('Space: play. S: split. Left/Right: step a frame (Shift = 1 s). Del: delete. Ctrl+Z/Y: undo/redo.') },
+      ],
+    },
+  ];
 
   return (
-    <div className="fx-shell">
-      <header className="fx-titlebar">
-        <div className="fx-dots"><span className="fx-dot r" /><span className="fx-dot y" /><span className="fx-dot g" /></div>
-        <div className="fx-title">Audio-Video Studio (My Project 1)</div>
-        <div className="fx-top-actions">
-          <button type="button" className="fx-pill-buy" onClick={onExport}>Export</button>
+    <div className="ve" data-ws={ws} onDragOver={(e) => e.preventDefault()} onDrop={onDrop}>
+      <input ref={fileRef} type="file" accept="video/*,audio/*" multiple hidden onChange={(e) => (e.target.files && void importFiles(e.target.files), (e.target.value = ''))} />
+
+      <header className="ve-top">
+        <div className="ve-brand"><Icon name="film" size={16} /> Audio Video Editor</div>
+        <MenuBar menus={menus} />
+        <nav className="ve-ws" aria-label="Workspaces">
+          {WORKSPACES.map((w) => (
+            <button key={w} className={w === ws ? 'is-on' : ''} onClick={() => setWs(w)}>{w}</button>
+          ))}
+        </nav>
+        <div className="ve-top-right">
+          {notice && <span className="ve-notice" role="status">{notice}</span>}
+          <button className="ve-btn ve-btn--primary" onClick={() => setRightTab('Export')}>
+            <Icon name="export" size={14} /> Export
+          </button>
         </div>
       </header>
 
-      <section className="fx-upper">
-        <div className="fx-library">
-          <div className="fx-nav-bar">
-            <div className="fx-tabs">
-              {NAV_TABS.map((t, i) => (
-                <div key={t} onClick={() => setActiveTab(i)} className={`fx-tab ${activeTab === i ? 'active' : ''}`}><span>{t}</span></div>
-              ))}
-            </div>
-            <button type="button" className="fx-btn-export" onClick={onExport}>Export</button>
+      <main className="ve-main">
+        <aside className="ve-panel ve-left">
+          <div className="ve-tabs">
+            {(['Project', 'Effects'] as LeftTab[]).map((t) => (
+              <button key={t} className={t === leftTab ? 'is-on' : ''} onClick={() => setLeftTab(t)}>{t === 'Project' ? 'Project Bin' : 'Effects'}</button>
+            ))}
           </div>
+          <div className="ve-panel-body">
+            {leftTab === 'Project' ? (
+              <ProjectBin media={mediaList} srcId={srcId} onPick={setSrcId} onAdd={addToTimeline} onImport={() => fileRef.current?.click()} />
+            ) : (
+              <EffectsBrowser clip={selClip} onPatch={patchClip} />
+            )}
+          </div>
+        </aside>
 
-          <div className="fx-lib-body">
-            <aside className="fx-sidebar">
-              {SIDEBAR_ITEMS.map((item) => (
-                <div key={item.label} className={`fx-tree-row ${item.active ? 'active' : ''}`}>
-                  <span>{item.label}</span><span>{item.count}</span>
-                </div>
-              ))}
-            </aside>
+        <section className="ve-panel ve-mon ve-mon--src">
+          <div className="ve-tabs"><span className="ve-tab-label">Clip Monitor</span></div>
+          <ClipMonitor media={srcMedia} onAdd={addToTimeline} />
+        </section>
 
-            <div className="fx-grid-area">
-              <div className="fx-search-row">
-                <label className="fx-import-btn">+ Import<input type="file" accept="video/*,audio/*" hidden onChange={onImport} /></label>
-                <input className="fx-search" placeholder="Search" value={search} onChange={(e) => setSearch(e.target.value)} />
-              </div>
-
-              <div className="fx-cards">
-                {CARDS.filter((c) => c.name.toLowerCase().includes(search.toLowerCase())).map((card) => (
-                  <div key={card.name} className="fx-card" onClick={() => onAddCard(card.name, card.dur)}>
-                    <div className="fx-thumb" style={{ background: card.bg }}>
-                      <span className="fx-dl-badge">+</span>
-                    </div>
-                    <span className="fx-card-name">{card.name}</span>
-                  </div>
-                ))}
-              </div>
+        <section className="ve-panel ve-mon ve-mon--prog">
+          <div className="ve-tabs"><span className="ve-tab-label">Project Monitor</span></div>
+          <div className="ve-screen">
+            <canvas ref={canvasRef} width={PW} height={PH} className="ve-canvas" />
+          </div>
+          <div className="ve-transport">
+            <span className="ve-tc">{timecode(time)}</span>
+            <div className="ve-btns">
+              <button className="ve-icon-btn" title="Go to start (Home)" onClick={() => seek(0)}><Icon name="toStart" /></button>
+              <button className="ve-icon-btn" title="Back one frame" onClick={() => seek(time - 1 / FPS)}><Icon name="stepBack" /></button>
+              <button className="ve-icon-btn ve-play" title="Play / pause (Space)" disabled={!total} onClick={togglePlay}><Icon name={playing ? 'pause' : 'play'} size={18} /></button>
+              <button className="ve-icon-btn" title="Forward one frame" onClick={() => seek(time + 1 / FPS)}><Icon name="stepFwd" /></button>
+              <button className="ve-icon-btn" title="Go to end (End)" onClick={() => seek(total)}><Icon name="toEnd" /></button>
             </div>
+            <span className="ve-tc ve-tc--dim">{timecode(total)}</span>
+          </div>
+        </section>
+
+        <aside className="ve-panel ve-right">
+          <div className="ve-tabs">
+            {(['Clip', 'Text', 'Export'] as RightTab[]).map((t) => (
+              <button key={t} className={t === rightTab ? 'is-on' : ''} onClick={() => setRightTab(t)}>{t === 'Clip' ? 'Properties' : t === 'Text' ? 'Title' : 'Export'}</button>
+            ))}
+          </div>
+          <div className="ve-panel-body">
+            {rightTab === 'Clip' && <ClipInspector clip={selClip} media={selClip ? mediaRef.current.get(selClip.mediaId) : undefined} onPatch={patchClip} />}
+            {rightTab === 'Text' && <TextInspector text={selText} onPatch={patchText} onDelete={remove} />}
+            {rightTab === 'Export' && (
+              <ExportPanel
+                seconds={total}
+                progress={progress}
+                onWav={() => void exportWav()}
+                onVideo={(o) => void exportVideo(o)}
+                onCancel={() => (cancelExport.current = true)}
+              />
+            )}
+          </div>
+        </aside>
+      </main>
+
+      <section className="ve-timeline" aria-label="Timeline">
+        <div className="ve-tl-bar">
+          <div className="ve-btns">
+            <button className="ve-icon-btn" title="Undo (Ctrl+Z)" disabled={!history.current.canUndo} onClick={undo}><Icon name="undo" /></button>
+            <button className="ve-icon-btn" title="Redo (Ctrl+Y)" disabled={!history.current.canRedo} onClick={redo}><Icon name="redo" /></button>
+            <i className="ve-sep" />
+            <button className="ve-icon-btn" title="Split at playhead (S)" onClick={split}><Icon name="split" /></button>
+            <button className="ve-icon-btn" title="Duplicate clip" disabled={!selClip} onClick={duplicate}><Icon name="copy" /></button>
+            <button className="ve-icon-btn" title="Move clip earlier" disabled={!selClip} onClick={() => move(-1)}><Icon name="left" /></button>
+            <button className="ve-icon-btn" title="Move clip later" disabled={!selClip} onClick={() => move(1)}><Icon name="right" /></button>
+            <button className="ve-icon-btn" title="Delete (Del)" disabled={!selection} onClick={remove}><Icon name="trash" /></button>
+            <i className="ve-sep" />
+            <button className="ve-icon-btn" title="Add title at playhead" onClick={newText}><Icon name="text" /></button>
+          </div>
+          <div className="ve-zoom">
+            <button className="ve-btn ve-btn--ghost" onClick={fit}>Fit</button>
+            <Icon name="zoomOut" size={12} />
+            <input type="range" min={6} max={240} value={pps} onChange={(e) => setPps(Number(e.target.value))} aria-label="Timeline zoom" />
+            <Icon name="plus" size={12} />
           </div>
         </div>
-
-        <div className="fx-player">
-          <div className="fx-stage"><canvas ref={canvasRef} width={640} height={360} /></div>
-          <div className="fx-transport">
-            <div className="fx-scrub-row">
-              <input type="range" className="fx-slider" min={0} max={totalDuration} step={0.1} value={currentTime} onChange={(e) => setCurrentTime(Number(e.target.value))} />
-              <span className="fx-tc">{fmt(currentTime)}</span>
-            </div>
-            <div className="fx-controls-row">
-              <div className="fx-btn-row">
-                <button type="button" className="fx-icon-btn" onClick={() => setIsPlaying((p) => !p)}>{isPlaying ? 'Pause' : 'Play'}</button>
-                <button type="button" className="fx-icon-btn" onClick={() => { setIsPlaying(false); setCurrentTime(0); }}>Stop</button>
-              </div>
-              <span className="fx-res-box">1/2</span>
-            </div>
-          </div>
-        </div>
-      </section>
-
-      <section className="fx-timeline">
-        <div className="fx-tl-toolbar">
-          <div className="fx-btn-row">
-            <button type="button" className="fx-icon-btn" disabled={!history.length} onClick={() => { setFuture((f) => [clips, ...f]); setClips(history[history.length - 1]); setHistory((h) => h.slice(0, -1)); }}>Undo</button>
-            <button type="button" className="fx-icon-btn" disabled={!future.length} onClick={() => { setHistory((h) => [...h, clips]); setClips(future[0]); setFuture((f) => f.slice(1)); }}>Redo</button>
-            <button type="button" className="fx-icon-btn" disabled={!selectedId} onClick={onDelete}>Delete</button>
-            <button type="button" className="fx-icon-btn" disabled={!selectedId} onClick={onSplit}>Split</button>
-            <button type="button" className="fx-icon-btn" onClick={onAddText}>+ Text</button>
-          </div>
-          <div className="fx-btn-row">
-            <input type="range" className="fx-slider" style={{ width: 95 }} defaultValue={60} />
-          </div>
-        </div>
-
-        <div className="fx-tl-grid">
-          <div className="fx-track-labels">
-            <div className="fx-tlabel"><span>V2</span></div>
-            <div className="fx-tlabel"><span>V1</span></div>
-            <div className="fx-tlabel"><span>A1</span></div>
-          </div>
-
-          <div className="fx-lanes">
-            <div className="fx-ruler">
-              <span>00:00:00:00</span><span>00:00:05:00</span><span>00:00:10:00</span><span>00:00:15:00</span><span>00:00:20:00</span>
-            </div>
-            <div className="fx-playhead" style={{ left: `${(currentTime / totalDuration) * 100}%` }} />
-            <div className="fx-lanes-body">
-              <div className="fx-lane">
-                {clips.filter((c) => c.track === 'v2').map((c) => (
-                  <div key={c.id} onClick={() => setSelectedId(c.id)} style={{ width: `${c.duration * 34}px` }} className={`fx-clip v2 ${selectedId === c.id ? 'selected' : ''}`}>{c.name}</div>
-                ))}
-              </div>
-              <div className="fx-lane">
-                {clips.filter((c) => c.track === 'v1').map((c) => (
-                  <div key={c.id} onClick={() => setSelectedId(c.id)} style={{ width: `${c.duration * 34}px` }} className={`fx-clip v1 ${selectedId === c.id ? 'selected' : ''}`}>{c.name}</div>
-                ))}
-              </div>
-              <div className="fx-lane">
-                {clips.filter((c) => c.track === 'a1').map((c) => (
-                  <div key={c.id} onClick={() => setSelectedId(c.id)} className={`fx-clip a1 ${selectedId === c.id ? 'selected' : ''}`}>{c.name}</div>
-                ))}
-              </div>
-            </div>
-          </div>
+        <div className="ve-tl-wrap">
+          <Timeline
+            project={project}
+            media={mediaRef.current}
+            time={time}
+            pps={pps}
+            playing={playing}
+            selection={selection}
+            peaksRev={peaksRev}
+            scrollRef={tlScrollRef}
+            onSelect={setSelection}
+            onSeek={seek}
+            onChange={onTimelineChange}
+          />
+          <Meter active={mediaList.length > 0} />
         </div>
       </section>
     </div>
   );
 }
-
-export default Editor;

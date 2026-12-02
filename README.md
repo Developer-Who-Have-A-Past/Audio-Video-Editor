@@ -60,3 +60,14 @@ npm run desktop:build              # installer in apps/desktop/src-tauri/target/
 1. Port the playback loop, timeline canvas (drag to trim, waveforms) and real-time video export from the single-file prototype (`index.html`) into `packages/ui`.
 2. Project save and open (the prototype stores a `.vedit` file and autosaves to IndexedDB).
 3. Fast export in `packages/engine/src/exportFast.ts` with mp4box and mp4-muxer in a worker.
+
+## Editor UI
+
+The web editor now follows the layout of Kdenlive and Premiere Pro: menu bar, workspace tabs (Logging, Editing, Audio, Effects, Color), Project Bin and Effects browser on the left, Clip Monitor and Project Monitor in the middle, Properties / Title / Export on the right, and a multi-track timeline (V1, A1, T1) with ruler, waveforms and a level meter.
+
+- Import: button, Ctrl+I, or drop files anywhere in the window
+- Timeline: click a clip to select, drag a clip edge to trim, drag a title to move it, click the ruler to seek
+- Keys: Space play, S split, Del delete, Ctrl+Z / Ctrl+Y undo and redo, arrows step a frame (Shift = 1 s), Home / End
+- Export: video (real time, MP4 or WebM) and WAV from the Export tab
+
+Code: `packages/ui/src` (Editor, Timeline, Panels, MenuBar, media), styles in `apps/web/app/globals.css`.
