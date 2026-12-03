@@ -23,6 +23,18 @@ const PATHS: Record<string, string> = {
   fx: 'M4 7h10M18 7h2M4 17h2M10 17h10M14 4v6M8 14v6',
   cursor: 'M5 3l14 8-6 2-2 6z',
   zoomOut: 'M5 12h14',
+  razor: 'M6 9a3 3 0 100-6 3 3 0 000 6zM6 21a3 3 0 100-6 3 3 0 000 6zM20 4L8.5 15.5M20 20L8.5 8.5',
+  zoomIn: 'M11 4a7 7 0 100 14 7 7 0 000-14zM21 21l-5-5M11 8v6M8 11h6',
+  zoomOutLens: 'M11 4a7 7 0 100 14 7 7 0 000-14zM21 21l-5-5M8 11h6',
+  magnet: 'M6 3v8a6 6 0 0012 0V3h-4v8a2 2 0 01-4 0V3zM6 7h4M14 7h4',
+  markIn: 'M15 4H9v16h6',
+  markOut: 'M9 4h6v16H9',
+  trimStart: 'M4 4v16M9 12h11M9 12l4-4M9 12l4 4',
+  trimEnd: 'M20 4v16M4 12h11M15 12l-4-4M15 12l-4 4',
+  rippleCut: 'M4 6h6v12H4zM14 12h6M17 9l3 3-3 3',
+  fit: 'M4 9V4h5M20 9V4h-5M4 15v5h5M20 15v5h-5',
+  prevEdit: 'M7 5v14M19 5l-9 7 9 7z',
+  nextEdit: 'M17 5v14M5 5l9 7-9 7z',
   chevron: 'M6 9l6 6 6-6',
 };
 

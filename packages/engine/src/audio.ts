@@ -1,4 +1,4 @@
-import { layout, totalDuration, type Project } from '@editor/core';
+import { layout, speedOf, totalDuration, type Project } from '@editor/core';
 
 /**
  * Mix every clip's audio into one stereo buffer, faster than real time.
@@ -29,6 +29,7 @@ export async function mixdown(
     }
     const src = oc.createBufferSource();
     src.buffer = buf;
+    src.playbackRate.value = speedOf(c);
     const g = oc.createGain();
     const fadeIn = Math.min(c.fadeIn, r.length);
     const fadeOut = Math.min(c.fadeOut, r.length);
@@ -40,7 +41,7 @@ export async function mixdown(
     }
     src.connect(g);
     g.connect(oc.destination);
-    src.start(r.start, c.in, r.length);
+    src.start(r.start, c.in, r.length * speedOf(c));
   }
   return oc.startRendering();
 }

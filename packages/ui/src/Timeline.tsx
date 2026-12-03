@@ -1,7 +1,7 @@
 'use client';
 
 import { useEffect, useRef, type RefObject } from 'react';
-import { layout, totalDuration, trimClip, updateText, type Project } from '@editor/core';
+import { editPoints, layout, speedOf, totalDuration, trimClip, updateText, type Project } from '@editor/core';
 import type { Imported } from './media.ts';
 import type { Selection } from './types.ts';
 import { clamp, timecode } from './types.ts';
@@ -14,10 +14,15 @@ interface Props {
   pps: number;
   playing: boolean;
   selection: Selection;
+  tool: 'select' | 'razor';
+  snap: boolean;
+  marks: { in: number | null; out: number | null };
   peaksRev: number;
   scrollRef: RefObject<HTMLDivElement | null>;
   onSelect: (s: Selection) => void;
   onSeek: (t: number) => void;
+  /** Razor tool click: split at this timeline time. */
+  onCut: (t: number) => void;
   /** commit=false while dragging, true on release. */
   onChange: (p: Project, commit: boolean) => void;
 }
@@ -49,7 +54,7 @@ function Wave({ peaks, from, to, rev }: { peaks: Float32Array | null; from: numb
   return <canvas ref={ref} className="ve-wave" />;
 }
 
-export function Timeline({ project, media, time, pps, playing, selection, peaksRev, scrollRef, onSelect, onSeek, onChange }: Props) {
+export function Timeline({ project, media, time, pps, playing, selection, tool, snap, marks, peaksRev, scrollRef, onSelect, onSeek, onCut, onChange }: Props) {
   const placed = layout(project.clips);
   const total = totalDuration(project);
   const textEnd = project.texts.reduce((m, t) => Math.max(m, t.end), 0);
@@ -59,6 +64,19 @@ export function Timeline({ project, media, time, pps, playing, selection, peaksR
   const timeAt = (clientX: number) => {
     const r = innerRef.current?.getBoundingClientRect();
     return r ? Math.max(0, (clientX - r.left) / pps) : 0;
+  };
+
+  // snap to clip edges, titles, marks and the playhead when within 8 px
+  const snapT = (t: number, skipText?: string) => {
+    if (!snap) return t;
+    const pts = [...editPoints(project), time];
+    for (const x of project.texts) if (x.id !== skipText) pts.push(x.start, x.end);
+    if (marks.in !== null) pts.push(marks.in);
+    if (marks.out !== null) pts.push(marks.out);
+    let best = t;
+    let dist = 8 / pps;
+    for (const q of pts) if (Math.abs(q - t) < dist) ((dist = Math.abs(q - t)), (best = q));
+    return best;
   };
 
   // keep the playhead in view during playback
@@ -78,9 +96,9 @@ export function Timeline({ project, media, time, pps, playing, selection, peaksR
   const rulerDown = (e: React.PointerEvent) => {
     scrubbing.current = true;
     e.currentTarget.setPointerCapture(e.pointerId);
-    onSeek(timeAt(e.clientX));
+    onSeek(snapT(timeAt(e.clientX)));
   };
-  const rulerMove = (e: React.PointerEvent) => scrubbing.current && onSeek(timeAt(e.clientX));
+  const rulerMove = (e: React.PointerEvent) => scrubbing.current && onSeek(snapT(timeAt(e.clientX)));
   const rulerUp = () => (scrubbing.current = false);
 
   // ---- trimming a clip edge ----
@@ -108,14 +126,20 @@ export function Timeline({ project, media, time, pps, playing, selection, peaksR
     if (d.kind === 'trim') {
       const c = d.base.clips.find((x) => x.id === d.id);
       const m = c && media.get(c.mediaId);
-      if (c && m) next = trimClip(d.base, d.id, d.edge!, (d.edge === 'in' ? c.in : c.out) + dt, m.duration);
+      if (c && m) next = trimClip(d.base, d.id, d.edge!, (d.edge === 'in' ? c.in : c.out) + dt * speedOf(c), m.duration);
     } else {
       const t = d.base.texts.find((x) => x.id === d.id);
       if (t) {
-        next =
-          d.kind === 'text-move'
-            ? updateText(d.base, d.id, { start: Math.max(0, t.start + dt), end: Math.max(0.2, t.end + dt) })
-            : updateText(d.base, d.id, { end: Math.max(t.start + 0.2, t.end + dt) });
+        if (d.kind === 'text-move') {
+          const len = t.end - t.start;
+          const raw = Math.max(0, t.start + dt);
+          const s1 = snapT(raw, t.id);
+          const e1 = snapT(raw + len, t.id);
+          const start = s1 !== raw ? s1 : e1 !== raw + len ? e1 - len : raw;
+          next = updateText(d.base, d.id, { start: Math.max(0, start), end: Math.max(0, start) + len });
+        } else {
+          next = updateText(d.base, d.id, { end: Math.max(t.start + 0.2, snapT(t.end + dt, t.id)) });
+        }
       }
     }
     d.last = next;
@@ -136,11 +160,11 @@ export function Timeline({ project, media, time, pps, playing, selection, peaksR
         <div className="ve-track-head ve-track-head--text"><b>T1</b><Icon name="text" size={13} /></div>
       </div>
       <div className="ve-tl-scroll" ref={scrollRef}>
-        <div className="ve-tl-inner" ref={innerRef} style={{ width }}>
+        <div className="ve-tl-inner" ref={innerRef} style={{ width }} data-tool={tool}>
           <div className="ve-ruler" onPointerDown={rulerDown} onPointerMove={rulerMove} onPointerUp={rulerUp}>
             {ticks.map((t) => (
               <span key={t} style={{ left: t * pps }}>
-                {timecode(t).slice(3, 8)}
+                {step < 1 ? `${t.toFixed(1)}s` : timecode(t).slice(3, 8)}
               </span>
             ))}
           </div>
@@ -156,6 +180,7 @@ export function Timeline({ project, media, time, pps, playing, selection, peaksR
                   style={{ left: start * pps, width: Math.max(4, length * pps) }}
                   onPointerDown={(e) => {
                     e.stopPropagation();
+                    if (tool === 'razor') return onCut(snapT(timeAt(e.clientX)));
                     onSelect({ type: 'clip', id: clip.id });
                   }}
                   onDoubleClick={() => onSeek(start)}
@@ -164,6 +189,7 @@ export function Timeline({ project, media, time, pps, playing, selection, peaksR
                   <span className="ve-clip-name">{m?.name ?? 'Missing media'}</span>
                   {clip.filter !== 'none' && <em className="ve-badge">{clip.filter}</em>}
                   {clip.transition !== 'none' && <em className="ve-badge">fade</em>}
+                  {speedOf(clip) !== 1 && <em className="ve-badge ve-badge--speed">{speedOf(clip)}x</em>}
                   <i className="ve-handle ve-handle--r" onPointerDown={(e) => startTrim(e, clip.id, 'out')} onPointerMove={dragMove} onPointerUp={dragEnd} />
                 </div>
               );
@@ -181,6 +207,7 @@ export function Timeline({ project, media, time, pps, playing, selection, peaksR
                   style={{ left: start * pps, width: Math.max(4, length * pps) }}
                   onPointerDown={(e) => {
                     e.stopPropagation();
+                    if (tool === 'razor') return onCut(snapT(timeAt(e.clientX)));
                     onSelect({ type: 'clip', id: clip.id });
                   }}
                 >
@@ -214,6 +241,11 @@ export function Timeline({ project, media, time, pps, playing, selection, peaksR
             })}
           </div>
 
+          {marks.in !== null && marks.out !== null && marks.out > marks.in && (
+            <div className="ve-range" style={{ left: marks.in * pps, width: (marks.out - marks.in) * pps }} />
+          )}
+          {marks.in !== null && <div className="ve-mark ve-mark--in" style={{ left: marks.in * pps }} title="In point" />}
+          {marks.out !== null && <div className="ve-mark ve-mark--out" style={{ left: marks.out * pps }} title="Out point" />}
           {project.clips.length === 0 && <div className="ve-tl-empty">Import media, then drag the edges of a clip to trim it</div>}
           <div className="ve-playhead" style={{ left: time * pps }}>
             <span />

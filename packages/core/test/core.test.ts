@@ -2,7 +2,7 @@ import test from 'node:test';
 import assert from 'node:assert/strict';
 import {
   addClip, addText, duplicateClip, emptyProject, fadeFactor, History, layout, locate, moveClip, removeClip,
-  splitAt, totalDuration, transitionAlpha, trimClip, updateClip, updateText,
+  splitAt, cutRange, editPoints, mediaTime, trimToTime, totalDuration, transitionAlpha, trimClip, updateClip, updateText,
 } from '../src/index.ts';
 
 const two = () => {
@@ -118,4 +118,47 @@ test('history ignores a push of the same value and respects its limit', () => {
   assert.equal(h.undo(), 2);
   assert.equal(h.undo(), 1);
   assert.equal(h.undo(), 1);
+});
+
+test('speed changes the timeline length and split point', () => {
+  let p = addClip(emptyProject(), { id: 'm', duration: 8 }, 'a');
+  p = updateClip(p, 'a', { speed: 2 });
+  assert.equal(totalDuration(p), 4);
+  const L = locate(p, 1)!;
+  assert.equal(mediaTime(L), 2);
+  const r = splitAt(p, 1, 'b')!;
+  assert.equal(r.project.clips[0].out, 2);
+  assert.equal(totalDuration(r.project), 4);
+});
+
+test('trimToTime ripples the start or end of the clip under the playhead', () => {
+  const p = two();
+  const s = trimToTime(p, 1, 'in')!;
+  assert.equal(s.project.clips[0].in, 1);
+  assert.equal(totalDuration(s.project), 9);
+  const e = trimToTime(p, 5, 'out')!;
+  assert.equal(e.project.clips[1].out, 1);
+  assert.equal(totalDuration(e.project), 5);
+  assert.equal(trimToTime(p, 0.01, 'out'), null);
+});
+
+test('cutRange removes a span across clips and closes the gap', () => {
+  let n = 0;
+  const id = () => `n${++n}`;
+  let p = two();
+  p = addText(p, 7, 't1');
+  const c = cutRange(p, 3, 6, id)!;
+  assert.equal(totalDuration(c), 7);
+  assert.deepEqual(c.clips.map((x) => [x.mediaId, x.in, x.out]), [['m1', 0, 3], ['m2', 2, 6]]);
+  assert.equal(c.texts[0].start, 4);
+  // range inside one clip leaves two pieces
+  const d = cutRange(two(), 1, 2, id)!;
+  assert.equal(d.clips.length, 3);
+  assert.equal(new Set(d.clips.map((x) => x.id)).size, 3);
+  assert.equal(totalDuration(d), 9);
+  assert.equal(cutRange(two(), 2, 2, id), null);
+});
+
+test('editPoints lists clip edges', () => {
+  assert.deepEqual(editPoints(two()), [0, 4, 10]);
 });

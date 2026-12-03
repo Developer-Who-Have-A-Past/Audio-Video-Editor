@@ -69,6 +69,7 @@ h4:first-child { margin-top: 0; }
 .ve-btn--ghost { background: none; border-color: transparent; padding: 3px 8px; }
 .ve-icon-btn { display: inline-grid; place-items: center; width: 28px; height: 26px; background: none; border: 1px solid transparent; border-radius: 4px; }
 .ve-icon-btn:hover:not(:disabled) { background: #33353b; }
+.ve-icon-btn.is-on { background: #263a58; border-color: var(--accent); color: #fff; }
 .ve-icon-btn.ve-play { background: var(--accent-2); width: 36px; }
 .ve-sep { width: 1px; height: 18px; background: var(--line); margin: 0 6px; align-self: center; }
 .ve-btns { display: flex; align-items: center; gap: 2px; }
@@ -113,8 +114,9 @@ input[type=color] { width: 44px; height: 26px; padding: 0; border: 1px solid var
 
 /* ---------- timeline ---------- */
 .ve-timeline { display: flex; flex-direction: column; min-height: 0; margin: 3px; background: var(--panel); border: 1px solid var(--line-2); border-radius: 3px; overflow: hidden; }
-.ve-tl-bar { flex: none; display: flex; align-items: center; justify-content: space-between; gap: 10px; padding: 3px 8px; background: var(--panel-2); border-bottom: 1px solid var(--line-2); }
-.ve-zoom { display: flex; align-items: center; gap: 6px; width: 280px; color: var(--dim); }
+.ve-tl-bar { flex: none; overflow-x: auto; display: flex; align-items: center; justify-content: space-between; gap: 10px; padding: 3px 8px; background: var(--panel-2); border-bottom: 1px solid var(--line-2); }
+.ve-zoom { display: flex; align-items: center; gap: 2px; width: 380px; flex: none; color: var(--dim); }
+.ve-zoom input[type=range] { margin: 0 4px; }
 .ve-tl-wrap { flex: 1; min-height: 0; display: flex; }
 .ve-meter { flex: none; width: 34px; display: flex; flex-direction: column; align-items: center; justify-content: flex-end; gap: 3px; padding: 4px 0; background: var(--panel-2); border-left: 1px solid var(--line-2); font-size: 10px; color: var(--dim); }
 .ve-meter canvas { flex: 1; min-height: 40px; width: 14px; background: #101113; border-radius: 2px; }
@@ -157,3 +159,12 @@ input[type=color] { width: 44px; height: 26px; padding: 0; border: 1px solid var
   .ve-mon .ve-screen { aspect-ratio: 16 / 9; flex: none; }
   .ve-panel { min-height: 220px; }
 }
+
+/* ---------- razor, marks, speed ---------- */
+.ve-tl-inner[data-tool="razor"] .ve-clip--v, .ve-tl-inner[data-tool="razor"] .ve-clip--a { cursor: crosshair; }
+.ve-tl-inner[data-tool="razor"] .ve-handle { pointer-events: none; }
+.ve-range { position: absolute; top: 24px; bottom: 0; z-index: 3; background: rgba(61,139,242,.18); border-left: 1px solid var(--accent); border-right: 1px solid var(--accent); pointer-events: none; }
+.ve-mark { position: absolute; top: 12px; bottom: 0; width: 0; z-index: 3; pointer-events: none; }
+.ve-mark--in { border-left: 2px solid #4cc38a; }
+.ve-mark--out { border-left: 2px solid #f0b429; }
+.ve-badge--speed { right: auto; left: 10px; background: #b8731d; }

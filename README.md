@@ -71,3 +71,19 @@ The web editor now follows the layout of Kdenlive and Premiere Pro: menu bar, wo
 - Export: video (real time, MP4 or WebM) and WAV from the Export tab
 
 Code: `packages/ui/src` (Editor, Timeline, Panels, MenuBar, media), styles in `apps/web/app/globals.css`.
+
+### Editing tools
+
+| Action | Button / key |
+| --- | --- |
+| Split at playhead | S |
+| Razor tool (click a clip to cut) | C, back to Select with V |
+| Trim start / end to playhead (ripple) | Q / W |
+| Drag a clip edge to trim | mouse |
+| Set In / Out, cut that range and close the gap | I / O, then X |
+| Previous / next edit point | Up / Down |
+| Zoom in / out | + / -, zoom slider, Ctrl + mouse wheel |
+| Fit project / zoom to selected clip | \\ / Sel button |
+| Snapping to edges, titles, marks, playhead | magnet button |
+| Clip speed 0.25x to 4x | Properties panel |
+| Delete (closes the gap), duplicate, move earlier / later | Del, toolbar |

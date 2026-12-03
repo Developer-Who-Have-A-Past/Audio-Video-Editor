@@ -2,7 +2,7 @@
 
 import { useEffect, useRef, useState } from 'react';
 import { FILTER_CSS, RESOLUTIONS, estimateMegabytes, supportedFormats, type ExportFormat, type ResolutionKey } from '@editor/engine';
-import { type Clip, type FilterName, type TextOverlay, type TransitionName } from '@editor/core';
+import { speedOf, type Clip, type FilterName, type TextOverlay, type TransitionName } from '@editor/core';
 import { audioGraph, type Imported } from './media.ts';
 import { Icon } from './Icon.tsx';
 import { shortTime, timecode } from './types.ts';
@@ -161,13 +161,22 @@ function Row({ label, children, value }: { label: string; children: React.ReactN
 
 export function ClipInspector({ clip, media, onPatch }: { clip: Clip | null; media?: Imported; onPatch: (p: Partial<Clip>) => void }) {
   if (!clip) return <p className="ve-hint">Select a clip on the timeline to edit its properties.</p>;
-  const len = clip.out - clip.in;
+  const len = (clip.out - clip.in) / speedOf(clip);
   return (
     <div className="ve-props">
       <div className="ve-prop-title">{media?.name ?? 'Clip'}</div>
       <p className="ve-hint">
         Source {timecode(clip.in)} to {timecode(clip.out)} ({len.toFixed(2)} s)
       </p>
+      <h4>Speed</h4>
+      <Row label="Speed" value={`${speedOf(clip)}x`}>
+        <input type="range" min={0.25} max={4} step={0.25} value={speedOf(clip)} onChange={(e) => onPatch({ speed: Number(e.target.value) })} />
+      </Row>
+      <div className="ve-fx-list">
+        {[0.5, 1, 2].map((v) => (
+          <button key={v} className={speedOf(clip) === v ? 'is-on' : ''} onClick={() => onPatch({ speed: v })}>{v}x</button>
+        ))}
+      </div>
       <h4>Audio</h4>
       <Row label="Volume" value={`${Math.round(clip.volume * 100)}%`}>
         <input type="range" min={0} max={2} step={0.05} value={clip.volume} onChange={(e) => onPatch({ volume: Number(e.target.value) })} />

@@ -3,17 +3,23 @@
 import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import {
   History,
+  layout,
   addClip,
   addText,
+  cutRange,
   duplicateClip,
+  editPoints,
   emptyProject,
   fadeFactor,
   locate,
+  mediaTime,
   moveClip,
   removeClip,
   removeText,
+  speedOf,
   splitAt,
   totalDuration,
+  trimToTime,
   updateClip,
   updateText,
   type Clip,
@@ -64,6 +70,11 @@ export function Editor() {
   const [leftTab, setLeftTab] = useState<LeftTab>('Project');
   const [rightTab, setRightTab] = useState<RightTab>('Clip');
   const [pps, setPps] = useState(40);
+  const ppsRef = useRef(40);
+  ppsRef.current = pps;
+  const [tool, setTool] = useState<'select' | 'razor'>('select');
+  const [snap, setSnap] = useState(true);
+  const [marks, setMarks] = useState<{ in: number | null; out: number | null }>({ in: null, out: null });
   const [notice, setNotice] = useState('');
   const [progress, setProgress] = useState<number | null>(null);
   const cancelExport = useRef(false);
@@ -118,7 +129,9 @@ export function Editor() {
       for (const m of mediaRef.current.values()) if (m !== active && !m.element.paused) m.element.pause();
       if (!L || !active) return undefined;
       const el = active.element;
-      const want = L.clip.in + L.local;
+      const want = mediaTime(L);
+      const rate = speedOf(L.clip);
+      if (el.playbackRate !== rate) el.playbackRate = rate;
       if (isPlaying) {
         if (el.paused || Math.abs(el.currentTime - want) > 0.3) el.currentTime = want;
         if (el.paused) void el.play().catch(() => undefined);
@@ -227,6 +240,35 @@ export function Editor() {
     commit(r.project);
     setSelection({ type: 'clip', id: r.newClipId });
   };
+  const cutAt = (t: number) => {
+    const r = splitAt(projectRef.current, t, uid());
+    if (!r) return say('Click inside a clip, away from its edges');
+    commit(r.project);
+    setSelection({ type: 'clip', id: r.newClipId });
+    setTime(t);
+  };
+  const trimEdge = (edge: 'in' | 'out') => {
+    const r = trimToTime(project, time, edge);
+    if (!r) return say(edge === 'in' ? 'Move the playhead inside a clip to trim its start' : 'Move the playhead inside a clip to trim its end');
+    commit(r.project);
+    setSelection({ type: 'clip', id: r.clipId });
+    if (edge === 'out') setTime(Math.min(time, totalDuration(r.project)));
+  };
+  const cutMarked = () => {
+    if (marks.in === null || marks.out === null) return say('Set an In point (I) and an Out point (O) first');
+    const [a, b] = marks.in < marks.out ? [marks.in, marks.out] : [marks.out, marks.in];
+    const p = cutRange(project, a, b, uid);
+    if (!p) return say('The marked range is empty');
+    commit(p);
+    setMarks({ in: null, out: null });
+    setSelection(null);
+    setTime(Math.min(a, totalDuration(p)));
+  };
+  const jumpEdit = (dir: -1 | 1) => {
+    const pts = editPoints(project);
+    const next = dir > 0 ? pts.find((x) => x > time + 0.01) : [...pts].reverse().find((x) => x < time - 0.01);
+    if (next !== undefined) seek(next);
+  };
   const remove = () => {
     if (!selection) return;
     commit(selection.type === 'clip' ? removeClip(project, selection.id) : removeText(project, selection.id));
@@ -305,6 +347,18 @@ export function Editor() {
       else if (mod && e.key.toLowerCase() === 'y') (e.preventDefault(), redo());
       else if (mod && e.key.toLowerCase() === 'i') (e.preventDefault(), fileRef.current?.click());
       else if (e.key.toLowerCase() === 's' && !mod) split();
+      else if (e.key.toLowerCase() === 'c' && !mod) setTool((t) => (t === 'razor' ? 'select' : 'razor'));
+      else if (e.key.toLowerCase() === 'v' && !mod) setTool('select');
+      else if (e.key.toLowerCase() === 'q' && !mod) trimEdge('in');
+      else if (e.key.toLowerCase() === 'w' && !mod) trimEdge('out');
+      else if (e.key.toLowerCase() === 'i' && !mod) setMarks((m) => ({ ...m, in: timeRef.current }));
+      else if (e.key.toLowerCase() === 'o' && !mod) setMarks((m) => ({ ...m, out: timeRef.current }));
+      else if (e.key.toLowerCase() === 'x' && !mod) cutMarked();
+      else if (e.key === '=' || e.key === '+') zoomBy(1.4);
+      else if (e.key === '-') zoomBy(1 / 1.4);
+      else if (e.key === '\\') fit();
+      else if (e.key === 'ArrowUp') (e.preventDefault(), jumpEdit(-1));
+      else if (e.key === 'ArrowDown') (e.preventDefault(), jumpEdit(1));
       else if (e.key === 'Delete' || e.key === 'Backspace') remove();
       else if (e.key === 'ArrowLeft') seek(timeRef.current - (e.shiftKey ? 1 : 1 / FPS));
       else if (e.key === 'ArrowRight') seek(timeRef.current + (e.shiftKey ? 1 : 1 / FPS));
@@ -319,6 +373,42 @@ export function Editor() {
     e.preventDefault();
     if (e.dataTransfer.files.length) void importFiles(e.dataTransfer.files);
   };
+
+  const zoomTo = (np: number, anchorPx?: number) => {
+    const s = tlScrollRef.current;
+    const next = clamp(np, 6, 240);
+    if (!s) return setPps(next);
+    const old = ppsRef.current;
+    const off = anchorPx ?? time * old - s.scrollLeft;
+    const anchorTime = (s.scrollLeft + off) / old;
+    ppsRef.current = next;
+    setPps(next);
+    requestAnimationFrame(() => (s.scrollLeft = Math.max(0, anchorTime * next - off)));
+  };
+  const zoomBy = (f: number) => zoomTo(ppsRef.current * f);
+  const zoomSelection = () => {
+    const placed = layout(project.clips).find((r) => r.clip.id === selClip?.id);
+    const s = tlScrollRef.current;
+    if (!placed || !s) return fit();
+    const np = clamp((s.clientWidth - 60) / Math.max(placed.length, 0.5), 6, 240);
+    ppsRef.current = np;
+    setPps(np);
+    requestAnimationFrame(() => (s.scrollLeft = Math.max(0, placed.start * np - 30)));
+  };
+
+  // Ctrl + mouse wheel zooms around the pointer
+  useEffect(() => {
+    const el = tlScrollRef.current;
+    if (!el) return;
+    const onWheel = (e: WheelEvent) => {
+      if (!e.ctrlKey && !e.metaKey) return;
+      e.preventDefault();
+      const r = el.getBoundingClientRect();
+      zoomTo(ppsRef.current * (e.deltaY < 0 ? 1.2 : 1 / 1.2), e.clientX - r.left);
+    };
+    el.addEventListener('wheel', onWheel, { passive: false });
+    return () => el.removeEventListener('wheel', onWheel);
+  });
 
   const fit = () => {
     const w = tlScrollRef.current?.clientWidth ?? 800;
@@ -340,6 +430,12 @@ export function Editor() {
         { label: 'Undo', shortcut: 'Ctrl+Z', disabled: !history.current.canUndo, onClick: undo },
         { label: 'Redo', shortcut: 'Ctrl+Y', disabled: !history.current.canRedo, onClick: redo },
         { label: 'Split at playhead', shortcut: 'S', onClick: split },
+        { label: 'Trim start to playhead', shortcut: 'Q', onClick: () => trimEdge('in') },
+        { label: 'Trim end to playhead', shortcut: 'W', onClick: () => trimEdge('out') },
+        { label: 'Set In point', shortcut: 'I', onClick: () => setMarks((m) => ({ ...m, in: time })) },
+        { label: 'Set Out point', shortcut: 'O', onClick: () => setMarks((m) => ({ ...m, out: time })) },
+        { label: 'Cut marked range (ripple)', shortcut: 'X', onClick: cutMarked },
+        { label: 'Clear In / Out', onClick: () => setMarks({ in: null, out: null }) },
         { label: 'Duplicate clip', disabled: !selClip, onClick: duplicate },
         { label: 'Delete', shortcut: 'Del', disabled: !selection, onClick: remove },
       ],
@@ -356,13 +452,16 @@ export function Editor() {
       label: 'View',
       items: [
         ...WORKSPACES.map((w) => ({ label: `${w} workspace`, onClick: () => setWs(w) })),
-        { label: 'Fit timeline', onClick: fit },
+        { label: 'Zoom in', shortcut: '+', onClick: () => zoomBy(1.4) },
+        { label: 'Zoom out', shortcut: '-', onClick: () => zoomBy(1 / 1.4) },
+        { label: 'Fit timeline', shortcut: '\\', onClick: fit },
+        { label: 'Zoom to selection', disabled: !selClip, onClick: zoomSelection },
       ],
     },
     {
       label: 'Help',
       items: [
-        { label: 'Space play, S split, arrows step', onClick: () => say('Space: play. S: split. Left/Right: step a frame (Shift = 1 s). Del: delete. Ctrl+Z/Y: undo/redo.') },
+        { label: 'Space play, S split, arrows step', onClick: () => say('Space play | S split | C razor | V select | Q/W trim start/end | I/O set In/Out, X cut range | +/- zoom | Up/Down jump edits | Del delete') },
       ],
     },
   ];
@@ -454,19 +553,34 @@ export function Editor() {
             <button className="ve-icon-btn" title="Undo (Ctrl+Z)" disabled={!history.current.canUndo} onClick={undo}><Icon name="undo" /></button>
             <button className="ve-icon-btn" title="Redo (Ctrl+Y)" disabled={!history.current.canRedo} onClick={redo}><Icon name="redo" /></button>
             <i className="ve-sep" />
+            <button className={`ve-icon-btn${tool === 'select' ? ' is-on' : ''}`} title="Select tool (V)" onClick={() => setTool('select')}><Icon name="cursor" /></button>
+            <button className={`ve-icon-btn${tool === 'razor' ? ' is-on' : ''}`} title="Razor tool (C): click a clip to cut it" onClick={() => setTool(tool === 'razor' ? 'select' : 'razor')}><Icon name="razor" /></button>
+            <i className="ve-sep" />
             <button className="ve-icon-btn" title="Split at playhead (S)" onClick={split}><Icon name="split" /></button>
+            <button className="ve-icon-btn" title="Trim start to playhead (Q)" onClick={() => trimEdge('in')}><Icon name="trimStart" /></button>
+            <button className="ve-icon-btn" title="Trim end to playhead (W)" onClick={() => trimEdge('out')}><Icon name="trimEnd" /></button>
+            <i className="ve-sep" />
+            <button className={`ve-icon-btn${marks.in !== null ? ' is-on' : ''}`} title="Set In point (I)" onClick={() => setMarks((m) => ({ ...m, in: time }))}><Icon name="markIn" /></button>
+            <button className={`ve-icon-btn${marks.out !== null ? ' is-on' : ''}`} title="Set Out point (O)" onClick={() => setMarks((m) => ({ ...m, out: time }))}><Icon name="markOut" /></button>
+            <button className="ve-icon-btn" title="Cut marked range and close the gap (X)" disabled={marks.in === null || marks.out === null} onClick={cutMarked}><Icon name="rippleCut" /></button>
+            <i className="ve-sep" />
+            <button className="ve-icon-btn" title="Previous edit (Up)" onClick={() => jumpEdit(-1)}><Icon name="prevEdit" /></button>
+            <button className="ve-icon-btn" title="Next edit (Down)" onClick={() => jumpEdit(1)}><Icon name="nextEdit" /></button>
+            <i className="ve-sep" />
             <button className="ve-icon-btn" title="Duplicate clip" disabled={!selClip} onClick={duplicate}><Icon name="copy" /></button>
             <button className="ve-icon-btn" title="Move clip earlier" disabled={!selClip} onClick={() => move(-1)}><Icon name="left" /></button>
             <button className="ve-icon-btn" title="Move clip later" disabled={!selClip} onClick={() => move(1)}><Icon name="right" /></button>
-            <button className="ve-icon-btn" title="Delete (Del)" disabled={!selection} onClick={remove}><Icon name="trash" /></button>
+            <button className="ve-icon-btn" title="Delete and close gap (Del)" disabled={!selection} onClick={remove}><Icon name="trash" /></button>
             <i className="ve-sep" />
             <button className="ve-icon-btn" title="Add title at playhead" onClick={newText}><Icon name="text" /></button>
           </div>
           <div className="ve-zoom">
-            <button className="ve-btn ve-btn--ghost" onClick={fit}>Fit</button>
-            <Icon name="zoomOut" size={12} />
-            <input type="range" min={6} max={240} value={pps} onChange={(e) => setPps(Number(e.target.value))} aria-label="Timeline zoom" />
-            <Icon name="plus" size={12} />
+            <button className={`ve-icon-btn${snap ? ' is-on' : ''}`} title="Snapping" onClick={() => setSnap(!snap)}><Icon name="magnet" /></button>
+            <button className="ve-icon-btn" title="Zoom out (-)" onClick={() => zoomBy(1 / 1.4)}><Icon name="zoomOutLens" /></button>
+            <input type="range" min={6} max={240} value={pps} onChange={(e) => zoomTo(Number(e.target.value))} aria-label="Timeline zoom" />
+            <button className="ve-icon-btn" title="Zoom in (+)" onClick={() => zoomBy(1.4)}><Icon name="zoomIn" /></button>
+            <button className="ve-icon-btn" title="Fit whole project (\\)" onClick={fit}><Icon name="fit" /></button>
+            <button className="ve-btn ve-btn--ghost" title="Zoom to selected clip" disabled={!selClip} onClick={zoomSelection}>Sel</button>
           </div>
         </div>
         <div className="ve-tl-wrap">
@@ -477,10 +591,14 @@ export function Editor() {
             pps={pps}
             playing={playing}
             selection={selection}
+            tool={tool}
+            snap={snap}
+            marks={marks}
             peaksRev={peaksRev}
             scrollRef={tlScrollRef}
             onSelect={setSelection}
             onSeek={seek}
+            onCut={cutAt}
             onChange={onTimelineChange}
           />
           <Meter active={mediaList.length > 0} />

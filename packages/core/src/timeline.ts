@@ -7,7 +7,11 @@ export const TRANSITION_SECONDS = 0.5;
 
 const clamp = (v: number, lo: number, hi: number) => Math.min(hi, Math.max(lo, v));
 
-export const clipLength = (c: Clip) => c.out - c.in;
+/** Playback speed of a clip, 1 = normal. */
+export const speedOf = (c: Clip) => c.speed ?? 1;
+
+/** Length on the timeline in seconds: the used part of the media divided by speed. */
+export const clipLength = (c: Clip) => (c.out - c.in) / speedOf(c);
 
 /** Clips are laid end to end on one track. */
 export function layout(clips: Clip[]): PlacedClip[] {
@@ -78,7 +82,7 @@ export function splitAt(p: Project, t: number, newId: string): { project: Projec
   const L = locate(p, t);
   if (!L || L.local < MIN_CLIP || L.length - L.local < MIN_CLIP) return null;
   const c = L.clip;
-  const at = c.in + L.local;
+  const at = c.in + L.local * speedOf(c);
   const first: Clip = {
     ...c,
     out: at,
@@ -139,3 +143,61 @@ export function updateText(p: Project, id: string, patch: Partial<Omit<TextOverl
 }
 
 export const removeText = (p: Project, id: string): Project => ({ ...p, texts: p.texts.filter((t) => t.id !== id) });
+
+/** Where in the media file the playhead is for a located clip. */
+export const mediaTime = (L: Located) => L.clip.in + L.local * speedOf(L.clip);
+
+/**
+ * Ripple trim: make the clip under time t start ('in') or end ('out') at t.
+ * Whatever is cut off is removed and later clips close the gap. Returns null near a clip edge.
+ */
+export function trimToTime(p: Project, t: number, edge: 'in' | 'out'): { project: Project; clipId: string } | null {
+  const L = locate(p, t);
+  if (!L) return null;
+  const at = mediaTime(L);
+  if (edge === 'in' && L.length - L.local < MIN_CLIP) return null;
+  if (edge === 'out' && L.local < MIN_CLIP) return null;
+  const patch = edge === 'in' ? { in: at, fadeIn: 0 } : { out: at, fadeOut: 0 };
+  return { project: updateClip(p, L.clip.id, patch), clipId: L.clip.id };
+}
+
+/**
+ * Ripple delete: remove the timeline range [a, b] from every clip and close the gap.
+ * Titles after the range move earlier, titles inside it are removed. Returns null for an empty range.
+ */
+export function cutRange(p: Project, a: number, b: number, newId: () => string): Project | null {
+  const total = totalDuration(p);
+  a = clamp(a, 0, total);
+  b = clamp(b, 0, total);
+  if (b - a < 0.02) return null;
+  const clips: Clip[] = [];
+  for (const { clip, start, length } of layout(p.clips)) {
+    const end = start + length;
+    if (end <= a || start >= b) {
+      clips.push(clip);
+      continue;
+    }
+    const sp = speedOf(clip);
+    if (start < a - 0.02) clips.push({ ...clip, out: clip.in + (a - start) * sp, fadeOut: 0 });
+    if (end > b + 0.02) {
+      const keepsFirst = start < a - 0.02;
+      clips.push({ ...clip, id: keepsFirst ? newId() : clip.id, in: clip.in + (b - start) * sp, fadeIn: 0 });
+    }
+  }
+  const gap = b - a;
+  const shift = (x: number) => (x <= a ? x : x >= b ? x - gap : a);
+  const texts = p.texts
+    .map((t) => ({ ...t, start: shift(t.start), end: shift(t.end) }))
+    .filter((t) => t.end - t.start >= 0.05);
+  return { clips, texts };
+}
+
+/** Times of every clip edge, for snapping and jumping between edits. */
+export function editPoints(p: Project): number[] {
+  const pts = new Set<number>([0]);
+  for (const r of layout(p.clips)) {
+    pts.add(r.start);
+    pts.add(r.start + r.length);
+  }
+  return [...pts].sort((x, y) => x - y);
+}

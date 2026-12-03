@@ -23,6 +23,8 @@ export interface Clip {
   /** percent, 100 = unchanged */
   brightness: number;
   transition: TransitionName;
+  /** playback speed, 1 = normal. Missing means 1. */
+  speed?: number;
 }
 
 export interface TextOverlay {
