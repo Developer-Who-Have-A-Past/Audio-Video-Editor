@@ -21,6 +21,9 @@ jobs:
         run: npm install
       - name: Build web app
         run: npm run build --workspace=apps/web
+        env:
+          # GitHub Pages serves a project site from /<repo-name>
+          NEXT_PUBLIC_BASE_PATH: /${{ github.event.repository.name }}
       - name: Upload artifact
         uses: actions/upload-pages-artifact@v3
         with:
