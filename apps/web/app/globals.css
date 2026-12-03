@@ -149,15 +149,45 @@ input[type=color] { width: 44px; height: 26px; padding: 0; border: 1px solid var
 .ve-playhead { position: absolute; top: 0; bottom: 0; width: 0; z-index: 4; pointer-events: none; border-left: 1px solid #ff5a5f; }
 .ve-playhead span { position: absolute; top: 0; left: -6px; width: 12px; height: 12px; background: #ff5a5f; clip-path: polygon(0 0, 100% 0, 50% 100%); }
 
-/* ---------- narrow screens: stack the panels ---------- */
+/* ---------- phones, tablets and touch ---------- */
+.ve-dock { display: none; }
+.ve { padding: env(safe-area-inset-top) env(safe-area-inset-right) env(safe-area-inset-bottom) env(safe-area-inset-left); }
+body { overscroll-behavior: none; }
+.ve-tl-scroll { touch-action: pan-x pan-y; }
+
+@media (pointer: coarse) {
+  .ve-icon-btn { width: 40px; height: 38px; }
+  .ve-btn { padding: 8px 12px; }
+  .ve-handle { width: 18px; }
+  .ve-tabs, .ve-tabs button { height: 36px; }
+  input[type=range] { height: 28px; }
+  .ve-menu > button, .ve-dropdown button { padding: 9px 12px; }
+}
+
 @media (max-width: 900px) {
-  html, body { overflow: auto; }
-  .ve { height: auto; min-height: 100dvh; grid-template-rows: auto auto 360px; }
-  .ve-top { flex-wrap: wrap; padding: 4px 8px; }
-  .ve-ws { order: 5; margin: 0; width: 100%; overflow-x: auto; }
-  .ve-main, .ve[data-ws] .ve-main { grid-template-columns: 1fr; }
-  .ve-mon .ve-screen { aspect-ratio: 16 / 9; flex: none; }
-  .ve-panel { min-height: 220px; }
+  .ve { grid-template-rows: 38px minmax(0, 1fr) minmax(0, 40%) 52px; }
+  .ve-brand { display: none; }
+  .ve-ws { display: none; }
+  .ve-notice { max-width: 38vw; font-size: 11px; }
+  .ve-main, .ve[data-ws] .ve-main { grid-template-columns: 1fr; grid-template-rows: minmax(0, 42%) minmax(0, 1fr); }
+  .ve-mon--src { display: none; }
+  .ve-mon--prog { order: 1; }
+  .ve-left, .ve-right { order: 2; }
+  .ve[data-mp="left"] .ve-right, .ve[data-mp="right"] .ve-left { display: none; }
+  .ve-left .ve-tabs, .ve-right .ve-tabs, .ve-mon--prog .ve-tabs { display: none; }
+  .ve-timeline { order: 3; }
+  .ve-dock { order: 4; display: grid; grid-template-columns: repeat(4, 1fr); background: #121316; border-top: 1px solid var(--line-2); }
+  .ve-dock button { display: grid; place-items: center; align-content: center; gap: 2px; background: none; border: 0; color: var(--dim); font-size: 11px; }
+  .ve-dock button.is-on { color: #fff; box-shadow: inset 0 2px 0 var(--accent); }
+  .ve-zoom { width: auto; }
+  .ve-zoom input[type=range] { width: 90px; }
+  .ve-tl { grid-template-columns: 54px 1fr; }
+  .ve-track-head svg { display: none; }
+  .ve-track-head { padding: 0 6px; }
+  .ve-tl-corner { font-size: 9px; }
+  .ve-meter { display: none; }
+  .ve-transport { gap: 4px; padding: 3px 6px; }
+  .ve-tc { min-width: 0; font-size: 12px; }
 }
 
 /* ---------- razor, marks, speed ---------- */

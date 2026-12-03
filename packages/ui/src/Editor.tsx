@@ -29,6 +29,7 @@ import {
 import { RESOLUTIONS, drawFrame, encodeWav, mixdown, startRecording } from '@editor/engine';
 import { audioGraph, computePeaks, loadMedia, type Imported } from './media.ts';
 import { Icon } from './Icon.tsx';
+import { saveFile } from './platform.ts';
 import { MenuBar, type MenuDef } from './MenuBar.tsx';
 import { Timeline } from './Timeline.tsx';
 import { ClipInspector, ClipMonitor, EffectsBrowser, ExportPanel, Meter, ProjectBin, TextInspector, type ExportOpts } from './Panels.tsx';
@@ -38,15 +39,7 @@ const FPS = 30;
 const PW = 1280;
 const PH = 720;
 
-function download(blob: Blob, name: string) {
-  const a = document.createElement('a');
-  a.href = URL.createObjectURL(blob);
-  a.download = name;
-  document.body.appendChild(a);
-  a.click();
-  a.remove();
-  setTimeout(() => URL.revokeObjectURL(a.href), 10000);
-}
+const SAVE_MSG = { saved: 'Saved', shared: 'Shared', downloaded: 'Saved to your downloads', cancelled: 'Save cancelled' } as const;
 
 export function Editor() {
   const history = useRef(new History<Project>(emptyProject()));
@@ -69,6 +62,7 @@ export function Editor() {
   const [ws, setWs] = useState<Workspace>('Editing');
   const [leftTab, setLeftTab] = useState<LeftTab>('Project');
   const [rightTab, setRightTab] = useState<RightTab>('Clip');
+  const [mp, setMp] = useState<'left' | 'right'>('left');
   const [pps, setPps] = useState(40);
   const ppsRef = useRef(40);
   ppsRef.current = pps;
@@ -292,8 +286,7 @@ export function Editor() {
     try {
       say('Mixing audio...');
       const buf = await mixdown(project, (id) => mediaRef.current.get(id)?.file, audioGraph().ctx);
-      download(encodeWav(buf), 'mix.wav');
-      say('Saved mix.wav');
+      say(`${SAVE_MSG[await saveFile(encodeWav(buf), 'mix.wav')]}: mix.wav`);
     } catch (e) {
       say(`Audio export failed: ${(e as Error).message}`);
     }
@@ -310,6 +303,12 @@ export function Editor() {
     if (!rg) return say('Could not start the export canvas');
     cancelExport.current = false;
     setProgress(0);
+    let lock: WakeLockSentinel | null = null;
+    try {
+      lock = (await navigator.wakeLock?.request('screen')) ?? null; // keep the phone awake while recording
+    } catch {
+      /* not available */
+    }
     g.monitor.gain.value = 0; // silent on speakers, still recorded
     playingRef.current = true;
     const wall0 = performance.now();
@@ -328,11 +327,16 @@ export function Editor() {
     for (const m of mediaRef.current.values()) m.element.pause();
     await new Promise((r) => setTimeout(r, 250));
     const blob = await rec.stop();
+    void lock?.release();
     g.monitor.gain.value = 1;
     setProgress(null);
     if (cancelExport.current) return say('Export cancelled');
-    download(blob, `video.${o.format.extension}`);
-    say(`Saved video.${o.format.extension}`);
+    const name = `video.${o.format.extension}`;
+    try {
+      say(`${SAVE_MSG[await saveFile(blob, name)]}: ${name}`);
+    } catch (e) {
+      say(`Could not save: ${(e as Error).message}`);
+    }
     draw(timeRef.current);
   };
 
@@ -410,6 +414,32 @@ export function Editor() {
     return () => el.removeEventListener('wheel', onWheel);
   });
 
+  // two-finger pinch on the timeline zooms (phones and tablets)
+  useEffect(() => {
+    const el = tlScrollRef.current;
+    if (!el) return;
+    let start: { d: number; pps: number } | null = null;
+    const dist = (e: TouchEvent) => Math.hypot(e.touches[0].clientX - e.touches[1].clientX, e.touches[0].clientY - e.touches[1].clientY);
+    const onStart = (e: TouchEvent) => {
+      start = e.touches.length === 2 ? { d: dist(e), pps: ppsRef.current } : null;
+    };
+    const onMove = (e: TouchEvent) => {
+      if (!start || e.touches.length !== 2) return;
+      e.preventDefault();
+      const r = el.getBoundingClientRect();
+      zoomTo(start.pps * (dist(e) / start.d), (e.touches[0].clientX + e.touches[1].clientX) / 2 - r.left);
+    };
+    const onEnd = () => (start = null);
+    el.addEventListener('touchstart', onStart, { passive: true });
+    el.addEventListener('touchmove', onMove, { passive: false });
+    el.addEventListener('touchend', onEnd);
+    return () => {
+      el.removeEventListener('touchstart', onStart);
+      el.removeEventListener('touchmove', onMove);
+      el.removeEventListener('touchend', onEnd);
+    };
+  });
+
   const fit = () => {
     const w = tlScrollRef.current?.clientWidth ?? 800;
     setPps(clamp((w - 60) / Math.max(total, 5), 6, 240));
@@ -420,7 +450,7 @@ export function Editor() {
       label: 'File',
       items: [
         { label: 'Import media...', shortcut: 'Ctrl+I', onClick: () => fileRef.current?.click() },
-        { label: 'Export video...', onClick: () => (setRightTab('Export')) },
+        { label: 'Export video...', onClick: () => (setMp('right'), setRightTab('Export')) },
         { label: 'Export audio (WAV)', disabled: !total, onClick: () => void exportWav() },
       ],
     },
@@ -467,7 +497,7 @@ export function Editor() {
   ];
 
   return (
-    <div className="ve" data-ws={ws} onDragOver={(e) => e.preventDefault()} onDrop={onDrop}>
+    <div className="ve" data-ws={ws} data-mp={mp} onDragOver={(e) => e.preventDefault()} onDrop={onDrop}>
       <input ref={fileRef} type="file" accept="video/*,audio/*" multiple hidden onChange={(e) => (e.target.files && void importFiles(e.target.files), (e.target.value = ''))} />
 
       <header className="ve-top">
@@ -480,7 +510,7 @@ export function Editor() {
         </nav>
         <div className="ve-top-right">
           {notice && <span className="ve-notice" role="status">{notice}</span>}
-          <button className="ve-btn ve-btn--primary" onClick={() => setRightTab('Export')}>
+          <button className="ve-btn ve-btn--primary" onClick={() => (setMp('right'), setRightTab('Export'))}>
             <Icon name="export" size={14} /> Export
           </button>
         </div>
@@ -546,6 +576,13 @@ export function Editor() {
           </div>
         </aside>
       </main>
+
+      <nav className="ve-dock" aria-label="Panels">
+        <button className={mp === 'left' && leftTab === 'Project' ? 'is-on' : ''} onClick={() => (setMp('left'), setLeftTab('Project'))}><Icon name="film" size={18} />Media</button>
+        <button className={mp === 'left' && leftTab === 'Effects' ? 'is-on' : ''} onClick={() => (setMp('left'), setLeftTab('Effects'))}><Icon name="fx" size={18} />Effects</button>
+        <button className={mp === 'right' && rightTab !== 'Export' ? 'is-on' : ''} onClick={() => (setMp('right'), setRightTab(selText ? 'Text' : 'Clip'))}><Icon name="cursor" size={18} />Edit</button>
+        <button className={mp === 'right' && rightTab === 'Export' ? 'is-on' : ''} onClick={() => (setMp('right'), setRightTab('Export'))}><Icon name="export" size={18} />Export</button>
+      </nav>
 
       <section className="ve-timeline" aria-label="Timeline">
         <div className="ve-tl-bar">

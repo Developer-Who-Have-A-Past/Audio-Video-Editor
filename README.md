@@ -87,3 +87,40 @@ Code: `packages/ui/src` (Editor, Timeline, Panels, MenuBar, media), styles in `a
 | Snapping to edges, titles, marks, playhead | magnet button |
 | Clip speed 0.25x to 4x | Properties panel |
 | Delete (closes the gap), duplicate, move earlier / later | Del, toolbar |
+
+## Windows and Android apps
+
+All three share the same editor. What differs:
+
+- **Base path:** GitHub Pages serves the site under `/<repo-name>`, so `deploy.yml` sets `NEXT_PUBLIC_BASE_PATH`. Local builds and the app builds leave it empty, because the apps load from the root.
+- **Saving exports:** the website downloads the file. The Windows app opens a native Save dialog (Tauri dialog and fs plugins, see `apps/desktop/src-tauri`). The Android app writes the file to the cache and opens the share sheet, so you can Save to Files, Drive and so on (Capacitor Filesystem and Share plugins). The code is `packages/ui/src/platform.ts`.
+- **Phones:** below 900 px wide the layout becomes a preview, a panel switcher (Media, Effects, Edit, Export) and the timeline. Pinch with two fingers to zoom the timeline, drag clip edges to trim.
+- **Video export** records in real time, so on Android the screen is kept awake until it finishes.
+- **Drag and drop** of files works in the Windows app (`dragDropEnabled` is off so the page receives drops).
+
+### Build the apps on GitHub
+
+Push a tag, or run the workflow by hand from the Actions tab:
+
+```bash
+git tag v1.0.0
+git push origin v1.0.0
+```
+
+The "Build & Release Desktop and Android" workflow builds the Windows installer (plus macOS and Linux) and a debug `app-debug.apk`, and attaches them to a GitHub Release.
+
+### Build the apps on your computer
+
+```bash
+npm install
+# Windows (needs Rust and the Microsoft C++ Build Tools)
+npm run desktop:dev        # run
+npm run desktop:build      # installer in apps/desktop/src-tauri/target/release/bundle
+
+# Android (needs Android Studio and JDK 21)
+npm run add -w @editor/android     # once
+npm run android:sync
+npm run android:open
+```
+
+The app icon is a placeholder in `apps/desktop/src-tauri/icons`. Replace it with `npx tauri icon your-logo.png` (inside `apps/desktop`). Change `com.example.videoeditor` in `capacitor.config.ts` and `tauri.conf.json` before publishing to a store.
